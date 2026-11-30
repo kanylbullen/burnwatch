@@ -241,12 +241,39 @@ export function buildFixtures() {
   };
 }
 
+/**
+ * JSON with one sample, one expectation, per line.
+ *
+ * On a single line, adding one case rewrote the whole half-megabyte file in
+ * every diff, which made the pull request unreadable and too big to review.
+ * Fully indented, each sample would take five lines. So anything holding only
+ * plain values stays on one line, and everything else is expanded.
+ */
+export function formatFixtures(value: unknown, indent = ""): string {
+  const flat = (v: unknown) => v === null || typeof v !== "object";
+  if (flat(value)) return JSON.stringify(value);
+  const inner = indent + "  ";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    if (value.every(flat)) return JSON.stringify(value);
+    return `[\n${value.map((v) => inner + formatFixtures(v, inner)).join(",\n")}\n${indent}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>).filter(
+    ([, v]) => v !== undefined,
+  );
+  if (entries.length === 0) return "{}";
+  if (entries.every(([, v]) => flat(v))) return JSON.stringify(value);
+  return `{\n${entries
+    .map(([k, v]) => `${inner}${JSON.stringify(k)}: ${formatFixtures(v, inner)}`)
+    .join(",\n")}\n${indent}}`;
+}
+
 if (import.meta.main) {
   const { renameSync, rmSync, writeFileSync } = await import("node:fs");
   const out = `${import.meta.dir}/fixtures/hub.json`;
   const tmp = `${out}.${process.pid}.tmp`;
   try {
-    writeFileSync(tmp, JSON.stringify(buildFixtures()) + "\n");
+    writeFileSync(tmp, formatFixtures(buildFixtures()) + "\n");
     renameSync(tmp, out);
   } finally {
     rmSync(tmp, { force: true });
