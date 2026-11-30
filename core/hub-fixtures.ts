@@ -100,14 +100,50 @@ const earlier = (xs: Sample[], hours: number): Sample[] => xs.map((s) => ({ ...s
     ...earlier(ramp(60, 80, 12, NOW + 40 * H), 5),
     ...ramp(1, 4, 3, NOW + 20 * H),
   ]);
-  add("drop just under", [...ramp(60, 80, 10, NOW + 30 * H), { ts: NOW - 60, pct: 70.5, resets_at: NOW + 30 * H }]);
-  add("drop exactly", [...ramp(60, 80, 10, NOW + 30 * H), { ts: NOW - 60, pct: 70, resets_at: NOW + 30 * H }]);
-  add("drop just over", [...ramp(60, 80, 10, NOW + 30 * H), { ts: NOW - 60, pct: 69.9, resets_at: NOW + 30 * H }]);
+  // The threshold, with a second reading to confirm the drop.
+  for (const [name, pct] of [["drop just under", 70.5], ["drop exactly", 70], ["drop just over", 69.9]] as const) {
+    add(name, [
+      ...earlier(ramp(60, 80, 10, NOW + 30 * H), 1),
+      { ts: NOW - 50 * 60, pct, resets_at: NOW + 30 * H },
+      { ts: NOW - 60, pct, resets_at: NOW + 30 * H },
+    ]);
+  }
   add("reset then stale reading", [
     ...earlier(ramp(60, 80, 12, NOW + 47 * H), 14),
     { ts: NOW - 3 * H, pct: 3, resets_at: NOW + 47 * H },
     { ts: NOW - 2 * H, pct: 80, resets_at: NOW + 47 * H },
     { ts: NOW - 1 * H, pct: 4, resets_at: NOW + 47 * H },
+  ]);
+  // A machine that cached its figure before the latest climb.
+  add("stale low then recovery", [
+    ...earlier(ramp(0, 60, 72, NOW + 90 * H), 0.1),
+    { ts: NOW - 5 * 60, pct: 40, resets_at: NOW + 90 * H },
+    { ts: NOW - 60, pct: 61, resets_at: NOW + 90 * H },
+  ]);
+  add("stale low newest", [
+    ...earlier(ramp(0, 60, 72, NOW + 90 * H), 0.1),
+    { ts: NOW - 60, pct: 40, resets_at: NOW + 90 * H },
+  ]);
+  add("reset newest unconfirmed", [
+    ...earlier(ramp(60, 80, 12, NOW + 47 * H), 1),
+    { ts: NOW - 60, pct: 2, resets_at: NOW + 47 * H },
+  ]);
+  add("reset then stale newest", [
+    ...earlier(ramp(60, 80, 12, NOW + 47 * H), 5),
+    ...earlier(ramp(1, 4, 3, NOW + 47 * H), 1),
+    { ts: NOW - 60, pct: 80, resets_at: NOW + 47 * H },
+  ]);
+  add("reset then gradual climb past the old level", [
+    ...earlier(ramp(60, 80, 12, NOW + 100 * H), 60),
+    ...ramp(1, 75, 48, NOW + 100 * H),
+  ]);
+  // A machine that has not caught up with the rollover.
+  add("stale old window after rollover", [
+    ...earlier(ramp(50, 80, 12, NOW - 10 * H), 10),
+    { ts: NOW - 9 * H, pct: 1, resets_at: NOW - 10 * H + WEEK },
+    { ts: NOW - 5 * H, pct: 80, resets_at: NOW - 10 * H },
+    { ts: NOW - 4 * H, pct: 3, resets_at: NOW - 10 * H + WEEK },
+    { ts: NOW - 60, pct: 6, resets_at: NOW - 10 * H + WEEK },
   ]);
   add("sparse anchor", [
     { ts: NOW - 60 * H, pct: 10, resets_at: NOW + 50 * H },

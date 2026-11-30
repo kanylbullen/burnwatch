@@ -82,28 +82,57 @@ function monotonic(samples: Sample[]): Sample[] {
 export const RESET_DROP = 10;
 
 /**
- * Where the series restarts: the last reading that fell by RESET_DROP or more
- * below everything before it. Everything earlier belongs to usage that no
- * longer counts. Returns the index of that reading, or 0.
+ * The readings that still count: everything from the last reset on, without
+ * the stale readings around it. Returns them, and whether a reset was found.
  *
- * Judged on the percentage alone, across every `resets_at`, because a reset
- * does not promise a later boundary. If it keeps the old one, the running
- * maximum would otherwise hold the old figure for the rest of the window; if
- * it moves the boundary earlier, "furthest in the future" would keep choosing
- * the dead window.
+ * A drop of more than RESET_DROP below the highest reading is either a reset
+ * or a machine reporting a figure it cached before the latest climb, and only
+ * the readings after it can tell which. A drop that brings a new `resets_at`
+ * is a reset at once, since a cached figure cannot carry a boundary it never
+ * saw. One that keeps the boundary is a reset when the next reading, or the
+ * one after it, is also down there; otherwise it is dropped. Until a reading
+ * follows, a lone drop is held back, so the display waits for a second reading
+ * after a real reset rather than lurching on a stale one.
+ *
+ * After a reset, a reading that jumps more than RESET_DROP back up to the old
+ * level is a figure cached from before the reset and is dropped too. Usage
+ * climbs gradually, so a genuine return to that level never jumps.
+ *
+ * Judged across every `resets_at`, because a reset does not promise a later
+ * boundary. If it keeps the old one, the running maximum would otherwise hold
+ * the old figure for the rest of the window; if it moves the boundary earlier,
+ * "furthest in the future" would keep choosing the dead window.
  */
-function lastReset(sorted: Sample[]): number {
+function sinceReset(sorted: Sample[]): { series: Sample[]; reset: boolean } {
+  let series: Sample[] = [];
+  let reset = false;
   let high = -Infinity;
-  let start = 0;
+  let highResetsAt = NaN;
+  let cutoff = Infinity;
   sorted.forEach((s, i) => {
-    if (s.pct < high - RESET_DROP) {
-      start = i;
-      high = s.pct;
-    } else {
-      high = Math.max(high, s.pct);
+    const prev = series[series.length - 1];
+    if (s.pct >= cutoff && prev !== undefined && s.pct > prev.pct + RESET_DROP) {
+      return; // cached before the reset
     }
+    const floor = high - RESET_DROP;
+    if (s.pct < floor) {
+      const lasting = s.resets_at !== highResetsAt ||
+        sorted.slice(i + 1, i + 3).some((t) => t.pct < floor);
+      if (!lasting) return; // a lagging machine
+      reset = true;
+      cutoff = floor;
+      high = s.pct;
+      highResetsAt = s.resets_at;
+      series = [s];
+      return;
+    }
+    if (s.pct >= high) {
+      high = s.pct;
+      highResetsAt = s.resets_at;
+    }
+    series.push(s);
   });
-  return start;
+  return { series, reset };
 }
 
 /** Newest sample at or before `at`. Assumes the series is already monotonic. */
@@ -188,9 +217,15 @@ export function computeWindow(
   if (all.length === 0) return null;
 
   const { now, lookbackS } = opts;
-  const everything = [...all].sort((a, b) => a.ts - b.ts);
-  const resetAt = lastReset(everything);
-  const sorted = everything.slice(resetAt);
+  // A reading taken after its own window ended describes a window that no
+  // longer exists: a machine that had not caught up with the rollover. Left
+  // in, it would look like the old level returning and the next live reading
+  // like a reset.
+  const everything = all
+    .filter((s) => s.resets_at > s.ts)
+    .sort((a, b) => a.ts - b.ts);
+  const { series: sorted, reset } = sinceReset(everything);
+  if (sorted.length === 0) return null;
 
   // The current window is the one reaching furthest into the future, not the
   // one named by the newest sample: a lagging machine can deliver an old
@@ -256,7 +291,7 @@ export function computeWindow(
   // "+60% USED TODAY" for something closer to 4%.
   const midnight = localMidnight(now, opts.timeZone);
   let usedToday: number | null;
-  if (windowStart >= midnight || (resetAt > 0 && sorted[0].ts >= midnight)) {
+  if (windowStart >= midnight || (reset && sorted[0].ts >= midnight)) {
     // The window opened, or was reset, after midnight, so everything counted
     // in it was spent today.
     usedToday = latest.pct;
