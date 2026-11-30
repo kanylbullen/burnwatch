@@ -72,6 +72,7 @@ function computeCases() {
   const cases: { name: string; samples: Sample[]; opts: Opts }[] = [];
   const add = (name: string, samples: Sample[], opts = base()) => cases.push({ name, samples, opts });
 
+const earlier = (xs: Sample[], hours: number): Sample[] => xs.map((s) => ({ ...s, ts: s.ts - hours * H }));
   add("empty", []);
   add("reference device", ramp(18, 23, 24, NOW + 47 * H));
   add("burning hot", ramp(40, 80, 12, NOW + 47 * H));
@@ -85,6 +86,64 @@ function computeCases() {
   add("lagging dip", [
     ...ramp(40, 50, 10, NOW + 30 * H),
     { ts: NOW - 60, pct: 41, resets_at: NOW + 30 * H },
+  ]);
+  // A reset zeroes the usage. It may keep the boundary, push it out, or pull it in.
+  add("reset same boundary", [
+    ...earlier(ramp(60, 80, 12, NOW + 47 * H), 5),
+    ...ramp(2, 6, 4, NOW + 47 * H),
+  ]);
+  add("reset later boundary", [
+    ...earlier(ramp(60, 80, 12, NOW + 20 * H), 5),
+    ...ramp(1, 4, 3, NOW + WEEK),
+  ]);
+  add("reset earlier boundary", [
+    ...earlier(ramp(60, 80, 12, NOW + 40 * H), 5),
+    ...ramp(1, 4, 3, NOW + 20 * H),
+  ]);
+  // The threshold, with a second reading to confirm the drop.
+  for (const [name, pct] of [["drop just under", 70.5], ["drop exactly", 70], ["drop just over", 69.9]] as const) {
+    add(name, [
+      ...earlier(ramp(60, 80, 10, NOW + 30 * H), 1),
+      { ts: NOW - 50 * 60, pct, resets_at: NOW + 30 * H },
+      { ts: NOW - 60, pct, resets_at: NOW + 30 * H },
+    ]);
+  }
+  add("reset then stale reading", [
+    ...earlier(ramp(60, 80, 12, NOW + 47 * H), 14),
+    { ts: NOW - 3 * H, pct: 3, resets_at: NOW + 47 * H },
+    { ts: NOW - 2 * H, pct: 80, resets_at: NOW + 47 * H },
+    { ts: NOW - 1 * H, pct: 4, resets_at: NOW + 47 * H },
+  ]);
+  // A machine that cached its figure before the latest climb.
+  add("stale low then recovery", [
+    ...earlier(ramp(0, 60, 72, NOW + 90 * H), 0.1),
+    { ts: NOW - 5 * 60, pct: 40, resets_at: NOW + 90 * H },
+    { ts: NOW - 60, pct: 61, resets_at: NOW + 90 * H },
+  ]);
+  add("stale low newest", [
+    ...earlier(ramp(0, 60, 72, NOW + 90 * H), 0.1),
+    { ts: NOW - 60, pct: 40, resets_at: NOW + 90 * H },
+  ]);
+  add("reset newest unconfirmed", [
+    ...earlier(ramp(60, 80, 12, NOW + 47 * H), 1),
+    { ts: NOW - 60, pct: 2, resets_at: NOW + 47 * H },
+  ]);
+  add("reset then stale newest", [
+    ...earlier(ramp(60, 80, 12, NOW + 47 * H), 5),
+    ...earlier(ramp(1, 4, 3, NOW + 47 * H), 1),
+    { ts: NOW - 60, pct: 80, resets_at: NOW + 47 * H },
+  ]);
+  add("reset then gradual climb past the old level", [
+    ...earlier(ramp(60, 80, 12, NOW + 100 * H), 60),
+    ...ramp(1, 75, 48, NOW + 100 * H),
+  ]);
+  // A machine that has not caught up with the rollover.
+  add("stale old window after rollover", [
+    ...earlier(ramp(50, 80, 12, NOW - 10 * H), 10),
+    { ts: NOW - 9 * H, pct: 1, resets_at: NOW - 10 * H + WEEK },
+    { ts: NOW - 5 * H, pct: 80, resets_at: NOW - 10 * H },
+    { ts: NOW - 4 * H, pct: 3, resets_at: NOW - 10 * H + WEEK },
+    { ts: NOW - 60, pct: 6, resets_at: NOW - 10 * H + WEEK },
   ]);
   add("sparse anchor", [
     { ts: NOW - 60 * H, pct: 10, resets_at: NOW + 50 * H },
@@ -218,12 +277,39 @@ export function buildFixtures() {
   };
 }
 
+/**
+ * JSON with one sample, one expectation, per line.
+ *
+ * On a single line, adding one case rewrote the whole half-megabyte file in
+ * every diff, which made the pull request unreadable and too big to review.
+ * Fully indented, each sample would take five lines. So anything holding only
+ * plain values stays on one line, and everything else is expanded.
+ */
+export function formatFixtures(value: unknown, indent = ""): string {
+  const flat = (v: unknown) => v === null || typeof v !== "object";
+  if (flat(value)) return JSON.stringify(value);
+  const inner = indent + "  ";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    if (value.every(flat)) return JSON.stringify(value);
+    return `[\n${value.map((v) => inner + formatFixtures(v, inner)).join(",\n")}\n${indent}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>).filter(
+    ([, v]) => v !== undefined,
+  );
+  if (entries.length === 0) return "{}";
+  if (entries.every(([, v]) => flat(v))) return JSON.stringify(value);
+  return `{\n${entries
+    .map(([k, v]) => `${inner}${JSON.stringify(k)}: ${formatFixtures(v, inner)}`)
+    .join(",\n")}\n${indent}}`;
+}
+
 if (import.meta.main) {
   const { renameSync, rmSync, writeFileSync } = await import("node:fs");
   const out = `${import.meta.dir}/fixtures/hub.json`;
   const tmp = `${out}.${process.pid}.tmp`;
   try {
-    writeFileSync(tmp, JSON.stringify(buildFixtures()) + "\n");
+    writeFileSync(tmp, formatFixtures(buildFixtures()) + "\n");
     renameSync(tmp, out);
   } finally {
     rmSync(tmp, { force: true });

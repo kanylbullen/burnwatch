@@ -111,6 +111,47 @@ fn monotonic(samples: &[Sample]) -> Vec<Sample> {
         .collect()
 }
 
+/// See `RESET_DROP` in `core/compute.ts`.
+pub const RESET_DROP: f64 = 10.0;
+
+/// See `sinceReset` in `core/compute.ts`.
+fn since_reset(sorted: &[Sample]) -> (Vec<Sample>, bool) {
+    let mut series: Vec<Sample> = Vec::new();
+    let mut reset = false;
+    let mut high = f64::NEG_INFINITY;
+    let mut high_resets_at = f64::NAN;
+    let mut cutoff = f64::INFINITY;
+    for (i, s) in sorted.iter().enumerate() {
+        if let Some(prev) = series.last() {
+            if s.pct >= cutoff && s.pct > prev.pct + RESET_DROP {
+                continue; // cached before the reset
+            }
+        }
+        let floor = high - RESET_DROP;
+        if s.pct < floor {
+            let lasting = s.resets_at != high_resets_at
+                || sorted[i + 1..(i + 3).min(sorted.len())]
+                    .iter()
+                    .any(|t| t.pct < floor);
+            if !lasting {
+                continue; // a lagging machine
+            }
+            reset = true;
+            cutoff = floor;
+            high = s.pct;
+            high_resets_at = s.resets_at;
+            series = vec![*s];
+            continue;
+        }
+        if s.pct >= high {
+            high = s.pct;
+            high_resets_at = s.resets_at;
+        }
+        series.push(*s);
+    }
+    (series, reset)
+}
+
 fn sample_at(samples: &[Sample], at: f64) -> Option<Sample> {
     let mut found = None;
     for s in samples {
@@ -157,9 +198,15 @@ pub fn compute_window(all: &[Sample], o: &Opts) -> Option<WindowState> {
         return None;
     }
     let now = o.now;
-    let mut sorted = all.to_vec();
+    // Readings taken after their own window ended: see `computeWindow`.
+    let mut sorted: Vec<Sample> = all.iter().filter(|s| s.resets_at > s.ts).copied().collect();
     // Array.prototype.sort is stable, and so is sort_by.
     sorted.sort_by(|a, b| a.ts.partial_cmp(&b.ts).unwrap_or(std::cmp::Ordering::Equal));
+
+    let (sorted, reset) = since_reset(&sorted);
+    if sorted.is_empty() {
+        return None;
+    }
 
     let current_resets_at = sorted
         .iter()
@@ -169,6 +216,7 @@ pub fn compute_window(all: &[Sample], o: &Opts) -> Option<WindowState> {
         return None;
     }
 
+    let sorted_first_ts = sorted[0].ts;
     let filtered: Vec<Sample> = sorted
         .into_iter()
         .filter(|s| s.resets_at == current_resets_at)
@@ -219,7 +267,7 @@ pub fn compute_window(all: &[Sample], o: &Opts) -> Option<WindowState> {
     };
 
     let midnight = local_midnight(now, o.time_zone);
-    let used_today = if window_start >= midnight {
+    let used_today = if window_start >= midnight || (reset && sorted_first_ts >= midnight) {
         Some(latest.pct)
     } else {
         sample_at(&samples, midnight).map(|m| (latest.pct - m.pct).max(0.0))

@@ -33,6 +33,8 @@ function ramp(
   return out;
 }
 
+const earlier = (xs: Sample[], hours: number): Sample[] => xs.map((s) => ({ ...s, ts: s.ts - hours * H }));
+
 test("reproduces the reference device: 23% weekly, 47h left, +5%/day -> ~7.5x", () => {
   const resetsAt = NOW + 47 * H;
   const s = computeWindow(ramp(18, 23, 24, resetsAt), opts)!;
@@ -238,4 +240,110 @@ test("core/fixtures/hub.json is what compute and ingest produce", async () => {
     await Bun.file(`${import.meta.dir}/fixtures/hub.json`).text(),
   );
   expect(JSON.parse(JSON.stringify(buildFixtures()))).toEqual(committed);
+});
+
+test("a reset that keeps the boundary starts the series over", () => {
+  const resetsAt = NOW + 47 * H;
+  const s = computeWindow(
+    [...earlier(ramp(60, 80, 12, resetsAt), 5), ...ramp(2, 6, 4, resetsAt)],
+    opts,
+  )!;
+  expect(s.pct).toBe(6);
+  expect(s.samples).toBe(25);
+});
+
+test("a reset that pulls the boundary in is not outvoted by the dead window", () => {
+  const s = computeWindow(
+    [...earlier(ramp(60, 80, 12, NOW + 40 * H), 4), ...ramp(1, 4, 3, NOW + 20 * H)],
+    opts,
+  )!;
+  expect(s.pct).toBe(4);
+  expect(s.resets_at).toBe(NOW + 20 * H);
+});
+
+test("a small dip is a lagging machine, not a reset", () => {
+  const resetsAt = NOW + 30 * H;
+  const s = computeWindow(
+    [...ramp(60, 80, 10, resetsAt), { ts: NOW - 60, pct: 71, resets_at: resetsAt }],
+    opts,
+  )!;
+  expect(s.pct).toBe(80);
+});
+
+test("used today after a reset counts only what is left", () => {
+  const resetsAt = NOW + 47 * H;
+  const s = computeWindow(
+    [...earlier(ramp(60, 80, 12, resetsAt), 2), ...ramp(2, 6, 1, resetsAt)],
+    { ...opts, timeZone: "UTC", now: NOW },
+  )!;
+  // NOW is 2025-08-13 08:00 UTC, so the reset an hour ago is after midnight.
+  expect(s.used_today_pct).toBe(6);
+});
+
+test("one stale low reading is not a reset and does not inflate the rate", () => {
+  const resetsAt = NOW + 90 * H;
+  const history = earlier(ramp(0, 60, 72, resetsAt), 0.1);
+  const before = computeWindow(history, opts)!;
+  const s = computeWindow(
+    [
+      ...history,
+      { ts: NOW - 5 * 60, pct: 40, resets_at: resetsAt },
+      { ts: NOW - 60, pct: 61, resets_at: resetsAt },
+    ],
+    opts,
+  )!;
+  expect(s.pct).toBe(61);
+  expect(s.verdict).toBe(before.verdict);
+  expect(s.rate_pct_per_h).toBeLessThan(before.rate_pct_per_h * 2);
+});
+
+test("a lone drop waits for a second reading before it counts as a reset", () => {
+  const resetsAt = NOW + 47 * H;
+  const history = earlier(ramp(60, 80, 12, resetsAt), 1);
+  const held = computeWindow([...history, { ts: NOW - 120, pct: 2, resets_at: resetsAt }], opts)!;
+  expect(held.pct).toBe(80);
+  const confirmed = computeWindow(
+    [...history, { ts: NOW - 120, pct: 2, resets_at: resetsAt }, { ts: NOW - 60, pct: 3, resets_at: resetsAt }],
+    opts,
+  )!;
+  expect(confirmed.pct).toBe(3);
+});
+
+test("a figure cached before a reset does not bring the old level back", () => {
+  const resetsAt = NOW + 47 * H;
+  const s = computeWindow(
+    [
+      ...earlier(ramp(60, 80, 12, resetsAt), 5),
+      ...earlier(ramp(1, 4, 3, resetsAt), 1),
+      { ts: NOW - 60, pct: 80, resets_at: resetsAt },
+    ],
+    opts,
+  )!;
+  expect(s.pct).toBe(4);
+});
+
+test("usage that climbs back past the old level after a reset is kept", () => {
+  const resetsAt = NOW + 100 * H;
+  const s = computeWindow(
+    [...earlier(ramp(60, 80, 12, resetsAt), 60), ...ramp(1, 75, 48, resetsAt)],
+    opts,
+  )!;
+  expect(s.pct).toBe(75);
+});
+
+test("an old window's reading after the rollover does not wipe the new window", () => {
+  const old = NOW - 10 * H;
+  const live = old + WEEK;
+  const s = computeWindow(
+    [
+      ...earlier(ramp(50, 80, 12, old), 10),
+      { ts: NOW - 9 * H, pct: 1, resets_at: live },
+      { ts: NOW - 5 * H, pct: 80, resets_at: old },
+      { ts: NOW - 4 * H, pct: 3, resets_at: live },
+      { ts: NOW - 60, pct: 6, resets_at: live },
+    ],
+    opts,
+  )!;
+  expect(s.pct).toBe(6);
+  expect(s.samples).toBe(3);
 });
