@@ -33,6 +33,8 @@ function ramp(
   return out;
 }
 
+const earlier = (xs: Sample[], hours: number): Sample[] => xs.map((s) => ({ ...s, ts: s.ts - hours * H }));
+
 test("reproduces the reference device: 23% weekly, 47h left, +5%/day -> ~7.5x", () => {
   const resetsAt = NOW + 47 * H;
   const s = computeWindow(ramp(18, 23, 24, resetsAt), opts)!;
@@ -238,4 +240,42 @@ test("core/fixtures/hub.json is what compute and ingest produce", async () => {
     await Bun.file(`${import.meta.dir}/fixtures/hub.json`).text(),
   );
   expect(JSON.parse(JSON.stringify(buildFixtures()))).toEqual(committed);
+});
+
+test("a reset that keeps the boundary starts the series over", () => {
+  const resetsAt = NOW + 47 * H;
+  const s = computeWindow(
+    [...earlier(ramp(60, 80, 12, resetsAt), 5), ...ramp(2, 6, 4, resetsAt)],
+    opts,
+  )!;
+  expect(s.pct).toBe(6);
+  expect(s.samples).toBe(25);
+});
+
+test("a reset that pulls the boundary in is not outvoted by the dead window", () => {
+  const s = computeWindow(
+    [...earlier(ramp(60, 80, 12, NOW + 40 * H), 4), ...ramp(1, 4, 3, NOW + 20 * H)],
+    opts,
+  )!;
+  expect(s.pct).toBe(4);
+  expect(s.resets_at).toBe(NOW + 20 * H);
+});
+
+test("a small dip is a lagging machine, not a reset", () => {
+  const resetsAt = NOW + 30 * H;
+  const s = computeWindow(
+    [...ramp(60, 80, 10, resetsAt), { ts: NOW - 60, pct: 71, resets_at: resetsAt }],
+    opts,
+  )!;
+  expect(s.pct).toBe(80);
+});
+
+test("used today after a reset counts only what is left", () => {
+  const resetsAt = NOW + 47 * H;
+  const s = computeWindow(
+    [...earlier(ramp(60, 80, 12, resetsAt), 2), ...ramp(2, 6, 1, resetsAt)],
+    { ...opts, timeZone: "UTC", now: NOW },
+  )!;
+  // NOW is 2025-08-13 08:00 UTC, so the reset an hour ago is after midnight.
+  expect(s.used_today_pct).toBe(6);
 });

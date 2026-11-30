@@ -72,6 +72,7 @@ function computeCases() {
   const cases: { name: string; samples: Sample[]; opts: Opts }[] = [];
   const add = (name: string, samples: Sample[], opts = base()) => cases.push({ name, samples, opts });
 
+const earlier = (xs: Sample[], hours: number): Sample[] => xs.map((s) => ({ ...s, ts: s.ts - hours * H }));
   add("empty", []);
   add("reference device", ramp(18, 23, 24, NOW + 47 * H));
   add("burning hot", ramp(40, 80, 12, NOW + 47 * H));
@@ -85,6 +86,28 @@ function computeCases() {
   add("lagging dip", [
     ...ramp(40, 50, 10, NOW + 30 * H),
     { ts: NOW - 60, pct: 41, resets_at: NOW + 30 * H },
+  ]);
+  // A reset zeroes the usage. It may keep the boundary, push it out, or pull it in.
+  add("reset same boundary", [
+    ...earlier(ramp(60, 80, 12, NOW + 47 * H), 5),
+    ...ramp(2, 6, 4, NOW + 47 * H),
+  ]);
+  add("reset later boundary", [
+    ...earlier(ramp(60, 80, 12, NOW + 20 * H), 5),
+    ...ramp(1, 4, 3, NOW + WEEK),
+  ]);
+  add("reset earlier boundary", [
+    ...earlier(ramp(60, 80, 12, NOW + 40 * H), 5),
+    ...ramp(1, 4, 3, NOW + 20 * H),
+  ]);
+  add("drop just under", [...ramp(60, 80, 10, NOW + 30 * H), { ts: NOW - 60, pct: 70.5, resets_at: NOW + 30 * H }]);
+  add("drop exactly", [...ramp(60, 80, 10, NOW + 30 * H), { ts: NOW - 60, pct: 70, resets_at: NOW + 30 * H }]);
+  add("drop just over", [...ramp(60, 80, 10, NOW + 30 * H), { ts: NOW - 60, pct: 69.9, resets_at: NOW + 30 * H }]);
+  add("reset then stale reading", [
+    ...earlier(ramp(60, 80, 12, NOW + 47 * H), 14),
+    { ts: NOW - 3 * H, pct: 3, resets_at: NOW + 47 * H },
+    { ts: NOW - 2 * H, pct: 80, resets_at: NOW + 47 * H },
+    { ts: NOW - 1 * H, pct: 4, resets_at: NOW + 47 * H },
   ]);
   add("sparse anchor", [
     { ts: NOW - 60 * H, pct: 10, resets_at: NOW + 50 * H },

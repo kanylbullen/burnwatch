@@ -74,6 +74,38 @@ function monotonic(samples: Sample[]): Sample[] {
   });
 }
 
+/**
+ * How far the percentage must fall, below the highest reading so far, to be a
+ * reset and not a lagging machine. A lagging reading is minutes old and a few
+ * points low; a reset zeroes the usage, whether or not `resets_at` moves.
+ */
+export const RESET_DROP = 10;
+
+/**
+ * Where the series restarts: the last reading that fell by RESET_DROP or more
+ * below everything before it. Everything earlier belongs to usage that no
+ * longer counts. Returns the index of that reading, or 0.
+ *
+ * Judged on the percentage alone, across every `resets_at`, because a reset
+ * does not promise a later boundary. If it keeps the old one, the running
+ * maximum would otherwise hold the old figure for the rest of the window; if
+ * it moves the boundary earlier, "furthest in the future" would keep choosing
+ * the dead window.
+ */
+function lastReset(sorted: Sample[]): number {
+  let high = -Infinity;
+  let start = 0;
+  sorted.forEach((s, i) => {
+    if (s.pct < high - RESET_DROP) {
+      start = i;
+      high = s.pct;
+    } else {
+      high = Math.max(high, s.pct);
+    }
+  });
+  return start;
+}
+
 /** Newest sample at or before `at`. Assumes the series is already monotonic. */
 function sampleAt(samples: Sample[], at: number): Sample | null {
   let found: Sample | null = null;
@@ -156,7 +188,9 @@ export function computeWindow(
   if (all.length === 0) return null;
 
   const { now, lookbackS } = opts;
-  const sorted = [...all].sort((a, b) => a.ts - b.ts);
+  const everything = [...all].sort((a, b) => a.ts - b.ts);
+  const resetAt = lastReset(everything);
+  const sorted = everything.slice(resetAt);
 
   // The current window is the one reaching furthest into the future, not the
   // one named by the newest sample: a lagging machine can deliver an old
@@ -222,8 +256,9 @@ export function computeWindow(
   // "+60% USED TODAY" for something closer to 4%.
   const midnight = localMidnight(now, opts.timeZone);
   let usedToday: number | null;
-  if (windowStart >= midnight) {
-    // The window opened after midnight, so everything in it was spent today.
+  if (windowStart >= midnight || (resetAt > 0 && sorted[0].ts >= midnight)) {
+    // The window opened, or was reset, after midnight, so everything counted
+    // in it was spent today.
     usedToday = latest.pct;
   } else {
     const atMidnight = sampleAt(samples, midnight);
